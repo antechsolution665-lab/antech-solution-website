@@ -28,9 +28,9 @@ export default {
     if (request.method === "GET" && path === "/api/products") {
       try {
         const result = await env.DB.prepare(`
-          SELECT id, name, description, price, stock, image_url, created_at
-          FROM products
-          ORDER BY id DESC
+          SELECT id, name, description, price, stock, image, created_at
+FROM products
+ORDER BY id DESC
         `).all();
 
         return json({
