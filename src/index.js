@@ -1,23 +1,356 @@
 
+const RECOVERY_EMAIL = "antechsolution665@gmail.com";
+
+const json = (data, status = 200) =>
+  Response.json(data, { status });
+
+function randomSalt() {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  return Array.from(bytes)
+    .map(b => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+async function makeHash(value, salt) {
+  const encoder = new TextEncoder();
+
+  const key = await crypto.subtle.importKey(
+    "raw",
+    encoder.encode(value),
+    "PBKDF2",
+    false,
+    ["deriveBits"]
+  );
+
+  const bits = await crypto.subtle.deriveBits(
+    {
+      name: "PBKDF2",
+      salt: encoder.encode(salt),
+      iterations: 150000,
+      hash: "SHA-256"
+    },
+    key,
+    256
+  );
+
+  return Array.from(new Uint8Array(bits))
+    .map(b => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+function safeEqual(a, b) {
+  if (typeof a !== "string" || typeof b !== "string") return false;
+  if (a.length !== b.length) return false;
+
+  let result = 0;
+  for (let i = 0; i < a.length; i++) {
+    result |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return result === 0;
+}
+
+async function verifyAdminPassword(request, env) {
+  const password = request.headers.get("x-admin-password") || "";
+
+  if (!password) return false;
+
+  let saved = await env.DB.prepare(`
+    SELECT password_hash, password_salt
+    FROM admin_auth
+    WHERE id = 1
+  `).first();
+
+  // প্রথম Login-এ পুরোনো ADMIN_PASSWORD থেকে Hash তৈরি
+  if (!saved) {
+    if (!env.ADMIN_PASSWORD ||
+        !safeEqual(password, env.ADMIN_PASSWORD)) {
+      return false;
+    }
+
+    const salt = randomSalt();
+    const hash = await makeHash(password, salt);
+
+    await env.DB.prepare(`
+      INSERT OR IGNORE INTO admin_auth
+      (id, password_hash, password_salt)
+      VALUES (1, ?, ?)
+    `).bind(hash, salt).run();
+
+    saved = await env.DB.prepare(`
+      SELECT password_hash, password_salt
+      FROM admin_auth
+      WHERE id = 1
+    `).first();
+  }
+
+  if (!saved) return false;
+
+  const enteredHash = await makeHash(password, saved.password_salt);
+  return safeEqual(enteredHash, saved.password_hash);
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     const path = url.pathname;
 
-    const json = (data, status = 200) =>
-      Response.json(data, { status });
+    const isAdmin = () => verifyAdminPassword(request, env);
 
-    // Admin authentication
-    const isAdmin = () =>
-      Boolean(env.ADMIN_PASSWORD) &&
-      request.headers.get("x-admin-password") === env.ADMIN_PASSWORD;
+    // =========================
+    // HEALTH CHECK
+    // =========================
 
-    // Health check
     if (request.method === "GET" && path === "/api/health") {
       return json({
         success: true,
         message: "ANTECH API is running"
       });
+    }
+
+    // =========================
+    // SEND PASSWORD RESET OTP
+    // =========================
+
+    if (
+      request.method === "POST" &&
+      path === "/api/admin/forgot-password"
+    ) {
+      try {
+        if (!env.RESEND_API_KEY) {
+          return json({
+            success: false,
+            message: "Email service is not configured"
+          }, 500);
+        }
+
+        const data = await request.json();
+        const email = String(data.email || "").trim().toLowerCase();
+
+        if (email !== RECOVERY_EMAIL) {
+          return json({
+            success: false,
+            message: "If the recovery email is valid, an OTP will be sent."
+          });
+        }
+
+        const now = Math.floor(Date.now() / 1000);
+
+        const previous = await env.DB.prepare(`
+          SELECT last_sent_at
+          FROM admin_password_otp
+          WHERE id = 1
+        `).first();
+
+        if (previous && now - previous.last_sent_at < 60) {
+          return json({
+            success: false,
+            message: "Please wait 60 seconds before requesting another OTP."
+          }, 429);
+        }
+
+        const random = new Uint32Array(1);
+        crypto.getRandomValues(random);
+        const otp = String(random[0] % 1000000).padStart(6, "0");
+
+        const salt = randomSalt();
+        const otpHash = await makeHash(otp, salt);
+
+        // OTP 10 মিনিটের জন্য সংরক্ষণ
+        await env.DB.prepare(`
+          INSERT INTO admin_password_otp
+          (id, otp_hash, otp_salt, expires_at, attempts, last_sent_at)
+          VALUES (1, ?, ?, ?, 0, ?)
+          ON CONFLICT(id) DO UPDATE SET
+            otp_hash = excluded.otp_hash,
+            otp_salt = excluded.otp_salt,
+            expires_at = excluded.expires_at,
+            attempts = 0,
+            last_sent_at = excluded.last_sent_at
+        `).bind(
+          otpHash,
+          salt,
+          now + 600,
+          now
+        ).run();
+
+        const emailResponse = await fetch(
+          "https://api.resend.com/emails",
+          {
+            method: "POST",
+            headers: {
+              "Authorization": `Bearer ${env.RESEND_API_KEY}`,
+              "Content-Type": "application/json"
+            },
+            body: JSON.stringify({
+              from: "ANTECH SOLUTION <onboarding@resend.dev>",
+              to: [RECOVERY_EMAIL],
+              subject: "ANTECH SOLUTION Admin Password Reset OTP",
+              html: `
+                <div style="font-family:Arial;padding:20px">
+                  <h2>ANTECH SOLUTION</h2>
+                  <p>Your admin password reset OTP is:</p>
+                  <h1 style="letter-spacing:8px">${otp}</h1>
+                  <p>This OTP expires in 10 minutes.</p>
+                  <p>If you did not request this, ignore this email.</p>
+                </div>
+              `
+            })
+          }
+        );
+
+        if (!emailResponse.ok) {
+          await env.DB.prepare(`
+            DELETE FROM admin_password_otp WHERE id = 1
+          `).run();
+
+          console.error(
+            "Resend email error:",
+            emailResponse.status,
+            await emailResponse.text()
+          );
+
+          return json({
+            success: false,
+            message: "Could not send OTP. Check email service configuration."
+          }, 502);
+        }
+
+        return json({
+          success: true,
+          message: "OTP sent to your recovery email."
+        });
+
+      } catch (error) {
+        console.error("Forgot password error:", error);
+
+        return json({
+          success: false,
+          message: "Could not process OTP request."
+        }, 500);
+      }
+    }
+
+    // =========================
+    // VERIFY OTP AND RESET PASSWORD
+    // =========================
+
+    if (
+      request.method === "POST" &&
+      path === "/api/admin/reset-password"
+    ) {
+      try {
+        const data = await request.json();
+
+        const email = String(data.email || "").trim().toLowerCase();
+        const otp = String(data.otp || "").trim();
+        const newPassword = String(data.newPassword || "");
+
+        if (email !== RECOVERY_EMAIL) {
+          return json({
+            success: false,
+            message: "Invalid recovery request."
+          }, 400);
+        }
+
+        if (!/^[0-9]{6}$/.test(otp)) {
+          return json({
+            success: false,
+            message: "Enter a valid 6-digit OTP."
+          }, 400);
+        }
+
+        if (
+          newPassword.length < 10 ||
+          newPassword.length > 128
+        ) {
+          return json({
+            success: false,
+            message: "Password must be 10 to 128 characters long."
+          }, 400);
+        }
+
+        const record = await env.DB.prepare(`
+          SELECT otp_hash, otp_salt, expires_at, attempts
+          FROM admin_password_otp
+          WHERE id = 1
+        `).first();
+
+        if (!record) {
+          return json({
+            success: false,
+            message: "OTP not found. Request a new OTP."
+          }, 400);
+        }
+
+        const now = Math.floor(Date.now() / 1000);
+
+        if (now > record.expires_at) {
+          await env.DB.prepare(`
+            DELETE FROM admin_password_otp WHERE id = 1
+          `).run();
+
+          return json({
+            success: false,
+            message: "OTP expired. Request a new OTP."
+          }, 400);
+        }
+
+        if (record.attempts >= 5) {
+          await env.DB.prepare(`
+            DELETE FROM admin_password_otp WHERE id = 1
+          `).run();
+
+          return json({
+            success: false,
+            message: "Too many attempts. Request a new OTP."
+          }, 429);
+        }
+
+        await env.DB.prepare(`
+          UPDATE admin_password_otp
+          SET attempts = attempts + 1
+          WHERE id = 1
+        `).run();
+
+        const enteredHash = await makeHash(otp, record.otp_salt);
+
+        if (!safeEqual(enteredHash, record.otp_hash)) {
+          return json({
+            success: false,
+            message: "Incorrect OTP."
+          }, 400);
+        }
+
+        const salt = randomSalt();
+        const passwordHash = await makeHash(newPassword, salt);
+
+        await env.DB.prepare(`
+          INSERT INTO admin_auth
+          (id, password_hash, password_salt, updated_at)
+          VALUES (1, ?, ?, CURRENT_TIMESTAMP)
+          ON CONFLICT(id) DO UPDATE SET
+            password_hash = excluded.password_hash,
+            password_salt = excluded.password_salt,
+            updated_at = CURRENT_TIMESTAMP
+        `).bind(passwordHash, salt).run();
+
+        await env.DB.prepare(`
+          DELETE FROM admin_password_otp WHERE id = 1
+        `).run();
+
+        return json({
+          success: true,
+          message: "Admin password changed successfully."
+        });
+
+      } catch (error) {
+        console.error("Password reset error:", error);
+
+        return json({
+          success: false,
+          message: "Could not reset password."
+        }, 500);
+      }
     }
 
     // =========================
@@ -29,16 +362,18 @@ export default {
       try {
         const result = await env.DB.prepare(`
           SELECT id, name, description, price, stock, image, created_at
-FROM products
-ORDER BY id DESC
+          FROM products
+          ORDER BY id DESC
         `).all();
 
         return json({
           success: true,
           products: result.results
         });
+
       } catch (error) {
         console.error("Get products error:", error);
+
         return json({
           success: false,
           message: "Could not load products"
@@ -48,7 +383,7 @@ ORDER BY id DESC
 
     // Add product (Admin only)
     if (request.method === "POST" && path === "/api/products") {
-      if (!isAdmin()) {
+      if (!(await isAdmin())) {
         return json({ success: false, message: "Unauthorized" }, 401);
       }
 
@@ -79,6 +414,7 @@ ORDER BY id DESC
 
         if (imageUrl) {
           let parsedUrl;
+
           try {
             parsedUrl = new URL(imageUrl);
           } catch {
@@ -113,8 +449,10 @@ ORDER BY id DESC
           message: "Product added successfully",
           productId: result.meta.last_row_id
         });
+
       } catch (error) {
         console.error("Add product error:", error);
+
         return json({
           success: false,
           message: "Could not add product"
@@ -122,11 +460,11 @@ ORDER BY id DESC
       }
     }
 
-    // Update or delete product (Admin only)
+    // Update or delete product
     const productMatch = path.match(/^\/api\/products\/(\d+)$/);
 
     if (productMatch && request.method === "PATCH") {
-      if (!isAdmin()) {
+      if (!(await isAdmin())) {
         return json({ success: false, message: "Unauthorized" }, 401);
       }
 
@@ -139,36 +477,56 @@ ORDER BY id DESC
 
         if (data.name !== undefined) {
           const name = String(data.name).trim();
+
           if (!name || name.length > 150) {
-            return json({ success: false, message: "Invalid product name" }, 400);
+            return json({
+              success: false,
+              message: "Invalid product name"
+            }, 400);
           }
+
           fields.push("name = ?");
           values.push(name);
         }
 
         if (data.description !== undefined) {
           const description = String(data.description);
+
           if (description.length > 2000) {
-            return json({ success: false, message: "Description too long" }, 400);
+            return json({
+              success: false,
+              message: "Description too long"
+            }, 400);
           }
+
           fields.push("description = ?");
           values.push(description);
         }
 
         if (data.price !== undefined) {
           const price = Number(data.price);
+
           if (!Number.isSafeInteger(price) || price < 0) {
-            return json({ success: false, message: "Invalid price" }, 400);
+            return json({
+              success: false,
+              message: "Invalid price"
+            }, 400);
           }
+
           fields.push("price = ?");
           values.push(price);
         }
 
         if (data.stock !== undefined) {
           const stock = Number(data.stock);
+
           if (!Number.isSafeInteger(stock) || stock < 0) {
-            return json({ success: false, message: "Invalid stock" }, 400);
+            return json({
+              success: false,
+              message: "Invalid stock"
+            }, 400);
           }
+
           fields.push("stock = ?");
           values.push(stock);
         }
@@ -177,19 +535,29 @@ ORDER BY id DESC
           const imageUrl = String(data.image_url).trim();
 
           if (imageUrl.length > 1000) {
-            return json({ success: false, message: "Image URL too long" }, 400);
+            return json({
+              success: false,
+              message: "Image URL too long"
+            }, 400);
           }
 
           if (imageUrl) {
             let parsedUrl;
+
             try {
               parsedUrl = new URL(imageUrl);
             } catch {
-              return json({ success: false, message: "Invalid image URL" }, 400);
+              return json({
+                success: false,
+                message: "Invalid image URL"
+              }, 400);
             }
 
             if (!["http:", "https:"].includes(parsedUrl.protocol)) {
-              return json({ success: false, message: "Invalid image URL" }, 400);
+              return json({
+                success: false,
+                message: "Invalid image URL"
+              }, 400);
             }
           }
 
@@ -198,7 +566,10 @@ ORDER BY id DESC
         }
 
         if (fields.length === 0) {
-          return json({ success: false, message: "No changes provided" }, 400);
+          return json({
+            success: false,
+            message: "No changes provided"
+          }, 400);
         }
 
         values.push(id);
@@ -210,21 +581,29 @@ ORDER BY id DESC
         `).bind(...values).run();
 
         if (result.meta.changes === 0) {
-          return json({ success: false, message: "Product not found" }, 404);
+          return json({
+            success: false,
+            message: "Product not found"
+          }, 404);
         }
 
         return json({
           success: true,
           message: "Product updated successfully"
         });
+
       } catch (error) {
         console.error("Update product error:", error);
-        return json({ success: false, message: "Could not update product" }, 500);
+
+        return json({
+          success: false,
+          message: "Could not update product"
+        }, 500);
       }
     }
 
     if (productMatch && request.method === "DELETE") {
-      if (!isAdmin()) {
+      if (!(await isAdmin())) {
         return json({ success: false, message: "Unauthorized" }, 401);
       }
 
@@ -236,16 +615,24 @@ ORDER BY id DESC
         `).bind(id).run();
 
         if (result.meta.changes === 0) {
-          return json({ success: false, message: "Product not found" }, 404);
+          return json({
+            success: false,
+            message: "Product not found"
+          }, 404);
         }
 
         return json({
           success: true,
           message: "Product deleted successfully"
         });
+
       } catch (error) {
         console.error("Delete product error:", error);
-        return json({ success: false, message: "Could not delete product" }, 500);
+
+        return json({
+          success: false,
+          message: "Could not delete product"
+        }, 500);
       }
     }
 
@@ -255,7 +642,7 @@ ORDER BY id DESC
 
     // Get all orders (Admin only)
     if (request.method === "GET" && path === "/api/orders") {
-      if (!isAdmin()) {
+      if (!(await isAdmin())) {
         return json({ success: false, message: "Unauthorized" }, 401);
       }
 
@@ -280,9 +667,14 @@ ORDER BY id DESC
           success: true,
           orders: result.results
         });
+
       } catch (error) {
         console.error("Get orders error:", error);
-        return json({ success: false, message: "Could not load orders" }, 500);
+
+        return json({
+          success: false,
+          message: "Could not load orders"
+        }, 500);
       }
     }
 
@@ -290,7 +682,7 @@ ORDER BY id DESC
 
     // Update order status
     if (request.method === "PATCH" && orderMatch) {
-      if (!isAdmin()) {
+      if (!(await isAdmin())) {
         return json({ success: false, message: "Unauthorized" }, 401);
       }
 
@@ -307,7 +699,10 @@ ORDER BY id DESC
         ];
 
         if (!allowedStatuses.includes(data.status)) {
-          return json({ success: false, message: "Invalid order status" }, 400);
+          return json({
+            success: false,
+            message: "Invalid order status"
+          }, 400);
         }
 
         const result = await env.DB.prepare(`
@@ -315,22 +710,30 @@ ORDER BY id DESC
         `).bind(data.status, id).run();
 
         if (result.meta.changes === 0) {
-          return json({ success: false, message: "Order not found" }, 404);
+          return json({
+            success: false,
+            message: "Order not found"
+          }, 404);
         }
 
         return json({
           success: true,
           message: "Order status updated"
         });
+
       } catch (error) {
         console.error("Update order error:", error);
-        return json({ success: false, message: "Could not update order" }, 500);
+
+        return json({
+          success: false,
+          message: "Could not update order"
+        }, 500);
       }
     }
 
     // Delete order
     if (request.method === "DELETE" && orderMatch) {
-      if (!isAdmin()) {
+      if (!(await isAdmin())) {
         return json({ success: false, message: "Unauthorized" }, 401);
       }
 
@@ -342,20 +745,31 @@ ORDER BY id DESC
         `).bind(id).run();
 
         if (result.meta.changes === 0) {
-          return json({ success: false, message: "Order not found" }, 404);
+          return json({
+            success: false,
+            message: "Order not found"
+          }, 404);
         }
 
         return json({
           success: true,
           message: "Order deleted successfully"
         });
+
       } catch (error) {
         console.error("Delete order error:", error);
-        return json({ success: false, message: "Could not delete order" }, 500);
+
+        return json({
+          success: false,
+          message: "Could not delete order"
+        }, 500);
       }
     }
 
-    // Save customer order
+    // =========================
+    // SAVE CUSTOMER ORDER
+    // =========================
+
     if (request.method === "POST" && path === "/api/orders") {
       try {
         const data = await request.json();
@@ -378,11 +792,17 @@ ORDER BY id DESC
           products.length === 0 ||
           products.length > 50
         ) {
-          return json({ success: false, message: "Invalid order details" }, 400);
+          return json({
+            success: false,
+            message: "Invalid order details"
+          }, 400);
         }
 
         if (!/^[0-9]{10}$/.test(String(phone))) {
-          return json({ success: false, message: "Invalid phone number" }, 400);
+          return json({
+            success: false,
+            message: "Invalid phone number"
+          }, 400);
         }
 
         const safeProducts = products.map(p => ({
@@ -398,7 +818,10 @@ ORDER BY id DESC
           !Number.isSafeInteger(p.quantity) ||
           p.quantity < 1
         )) {
-          return json({ success: false, message: "Invalid products" }, 400);
+          return json({
+            success: false,
+            message: "Invalid products"
+          }, 400);
         }
 
         const total = safeProducts.reduce(
@@ -407,7 +830,10 @@ ORDER BY id DESC
         );
 
         if (!Number.isSafeInteger(total) || total !== Number(amount)) {
-          return json({ success: false, message: "Invalid amount" }, 400);
+          return json({
+            success: false,
+            message: "Invalid amount"
+          }, 400);
         }
 
         const result = await env.DB.prepare(`
@@ -439,8 +865,10 @@ ORDER BY id DESC
           message: "Order received successfully",
           orderId: result.meta.last_row_id
         });
+
       } catch (error) {
         console.error("Order save error:", error);
+
         return json({
           success: false,
           message: "Could not save order. Please try again."
@@ -448,7 +876,10 @@ ORDER BY id DESC
       }
     }
 
-    // Serve website files
+    // =========================
+    // SERVE WEBSITE FILES
+    // =========================
+
     return env.ASSETS.fetch(request);
   }
 };
