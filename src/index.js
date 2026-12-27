@@ -155,7 +155,6 @@ export default {
         const salt = randomSalt();
         const otpHash = await makeHash(otp, salt);
 
-        // OTP 10 মিনিটের জন্য সংরক্ষণ
         await env.DB.prepare(`
           INSERT INTO admin_password_otp
           (id, otp_hash, otp_salt, expires_at, attempts, last_sent_at)
@@ -432,9 +431,10 @@ export default {
           }
         }
 
+        // Database column is "image", not "image_url"
         const result = await env.DB.prepare(`
           INSERT INTO products
-          (name, description, price, stock, image_url)
+          (name, description, price, stock, image)
           VALUES (?, ?, ?, ?, ?)
         `).bind(
           name,
@@ -561,7 +561,8 @@ export default {
             }
           }
 
-          fields.push("image_url = ?");
+          // Update the actual D1 column "image"
+          fields.push("image = ?");
           values.push(imageUrl || null);
         }
 
