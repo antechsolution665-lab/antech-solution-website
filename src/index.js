@@ -706,21 +706,40 @@ export default {
           }, 400);
         }
 
-        const result = await env.DB.prepare(`
-          UPDATE orders SET status = ? WHERE id = ?
-        `).bind(data.status, id).run();
+        const order = await env.DB.prepare(`
+          SELECT products, status, stock_restored
+          FROM orders WHERE id = ?
+        `).bind(id).first();
 
-        if (result.meta.changes === 0) {
-          return json({
-            success: false,
-            message: "Order not found"
-          }, 404);
+        if (!order) {
+          return json({ success: false, message: "Order not found" }, 404);
         }
 
-        return json({
-          success: true,
-          message: "Order status updated"
-        });
+        if (data.status === "Cancelled" && order.status !== "Cancelled" && Number(order.stock_restored) === 0) {
+          const items = JSON.parse(order.products || "[]");
+          const restore = [];
+          for (const item of items) {
+            const productId = Number(item.id);
+            const quantity = Number(item.quantity);
+            if (Number.isSafeInteger(productId) && productId > 0 &&
+                Number.isSafeInteger(quantity) && quantity > 0) {
+              restore.push(env.DB.prepare(`
+                UPDATE products SET stock = stock + ? WHERE id = ?
+              `).bind(quantity, productId));
+            }
+          }
+          restore.push(env.DB.prepare(`
+            UPDATE orders SET status = ?, stock_restored = 1
+            WHERE id = ? AND stock_restored = 0
+          `).bind(data.status, id));
+          await env.DB.batch(restore);
+        } else {
+          await env.DB.prepare(`
+            UPDATE orders SET status = ? WHERE id = ?
+          `).bind(data.status, id).run();
+        }
+
+        return json({ success: true, message: "Order status updated" });
 
       } catch (error) {
         console.error("Update order error:", error);
@@ -741,21 +760,35 @@ export default {
       try {
         const id = Number(orderMatch[1]);
 
-        const result = await env.DB.prepare(`
+        const order = await env.DB.prepare(`
+          SELECT products, stock_restored FROM orders WHERE id = ?
+        `).bind(id).first();
+
+        if (!order) {
+          return json({ success: false, message: "Order not found" }, 404);
+        }
+
+        await env.DB.prepare(`
           DELETE FROM orders WHERE id = ?
         `).bind(id).run();
 
-        if (result.meta.changes === 0) {
-          return json({
-            success: false,
-            message: "Order not found"
-          }, 404);
+        if (Number(order.stock_restored) === 0) {
+          const items = JSON.parse(order.products || "[]");
+          const restore = [];
+          for (const item of items) {
+            const productId = Number(item.id);
+            const quantity = Number(item.quantity);
+            if (Number.isSafeInteger(productId) && productId > 0 &&
+                Number.isSafeInteger(quantity) && quantity > 0) {
+              restore.push(env.DB.prepare(`
+                UPDATE products SET stock = stock + ? WHERE id = ?
+              `).bind(quantity, productId));
+            }
+          }
+          if (restore.length) await env.DB.batch(restore);
         }
 
-        return json({
-          success: true,
-          message: "Order deleted successfully"
-        });
+        return json({ success: true, message: "Order deleted successfully" });
 
       } catch (error) {
         console.error("Delete order error:", error);
@@ -806,23 +839,42 @@ export default {
           }, 400);
         }
 
-        const safeProducts = products.map(p => ({
-          name: String(p.name || "").slice(0, 150),
-          price: Number(p.price),
+        const requested = products.map(p => ({
+          id: Number(p.id),
           quantity: Number(p.quantity)
         }));
 
-        if (safeProducts.some(p =>
-          !p.name ||
-          !Number.isSafeInteger(p.price) ||
-          p.price < 0 ||
-          !Number.isSafeInteger(p.quantity) ||
-          p.quantity < 1
+        if (requested.some(p =>
+          !Number.isSafeInteger(p.id) || p.id <= 0 ||
+          !Number.isSafeInteger(p.quantity) || p.quantity < 1
         )) {
-          return json({
-            success: false,
-            message: "Invalid products"
-          }, 400);
+          return json({ success: false, message: "Invalid product selection" }, 400);
+        }
+
+        const quantities = new Map();
+        for (const item of requested) {
+          quantities.set(item.id, (quantities.get(item.id) || 0) + item.quantity);
+        }
+
+        const safeProducts = [];
+        for (const [productId, quantity] of quantities) {
+          const product = await env.DB.prepare(`
+            SELECT id, name, price, stock FROM products WHERE id = ?
+          `).bind(productId).first();
+
+          if (!product || Number(product.stock) < quantity) {
+            return json({
+              success: false,
+              message: "A product is unavailable or has insufficient stock: " + (product?.name || productId)
+            }, 409);
+          }
+
+          safeProducts.push({
+            id: Number(product.id),
+            name: product.name,
+            price: Number(product.price),
+            quantity
+          });
         }
 
         const total = safeProducts.reduce(
@@ -831,35 +883,53 @@ export default {
         );
 
         if (!Number.isSafeInteger(total) || total !== Number(amount)) {
-          return json({
-            success: false,
-            message: "Invalid amount"
-          }, 400);
+          return json({ success: false, message: "Cart total has changed. Please refresh and try again." }, 400);
         }
 
-        const result = await env.DB.prepare(`
-          INSERT INTO orders
-          (
-            customer_name,
-            phone,
-            address,
-            total_amount,
-            products,
-            status,
-            location,
-            map_link,
-            created_at
-          )
-          VALUES (?, ?, ?, ?, ?, 'Pending', ?, ?, CURRENT_TIMESTAMP)
-        `).bind(
-          String(customer).slice(0, 150),
-          String(phone),
-          String(address).slice(0, 1000),
-          total,
-          JSON.stringify(safeProducts),
-          location ? String(location).slice(0, 200) : null,
-          mapLink ? String(mapLink).slice(0, 500) : null
-        ).run();
+        const deducted = [];
+        try {
+          for (const item of safeProducts) {
+            const update = await env.DB.prepare(`
+              UPDATE products SET stock = stock - ?
+              WHERE id = ? AND stock >= ? AND price = ?
+            `).bind(item.quantity, item.id, item.quantity, item.price).run();
+
+            if (update.meta.changes !== 1) {
+              throw new Error("Stock or price changed for product " + item.id);
+            }
+            deducted.push(item);
+          }
+
+          const result = await env.DB.prepare(`
+            INSERT INTO orders
+            (
+              customer_name, phone, address, total_amount, products,
+              status, location, map_link, stock_restored, created_at
+            )
+            VALUES (?, ?, ?, ?, ?, 'Pending', ?, ?, 0, CURRENT_TIMESTAMP)
+          `).bind(
+            String(customer).slice(0, 150),
+            String(phone),
+            String(address).slice(0, 1000),
+            total,
+            JSON.stringify(safeProducts),
+            location ? String(location).slice(0, 200) : null,
+            mapLink ? String(mapLink).slice(0, 500) : null
+          ).run();
+
+          return json({
+            success: true,
+            message: "Order received successfully",
+            orderId: result.meta.last_row_id
+          });
+        } catch (orderError) {
+          for (const item of deducted) {
+            await env.DB.prepare(`
+              UPDATE products SET stock = stock + ? WHERE id = ?
+            `).bind(item.quantity, item.id).run();
+          }
+          throw orderError;
+        }
 
         return json({
           success: true,
