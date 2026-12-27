@@ -72,11 +72,31 @@ nav a {
   padding: 20px;
   background: #eaf2ff;
   border-radius: 10px;
+  min-height: 115px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.product .photo img {
+  max-width: 100%;
+  max-height: 140px;
+  object-fit: contain;
 }
 
 .price {
   color: #0756b5;
   font-size: 22px;
+  font-weight: bold;
+}
+
+.stock {
+  color: #168447;
+  font-weight: bold;
+}
+
+.out-stock {
+  color: #d93025;
   font-weight: bold;
 }
 
@@ -136,7 +156,7 @@ input, textarea {
   color: #0756b5;
 }
 
-#message {
+#message, #productStatus {
   font-weight: bold;
   overflow-wrap: anywhere;
 }
@@ -175,57 +195,9 @@ footer {
 
 <h2 id="products">Our Products</h2>
 
-<div class="products">
+<p id="productStatus">Loading products...</p>
 
-<div class="product">
-<div class="photo">⌨️</div>
-<h3>Computer Keyboard</h3>
-<p>Quality Keyboard</p>
-<p class="price">₹500</p>
-<button onclick="addCart('Computer Keyboard',500)">Add to Cart</button>
-</div>
-
-<div class="product">
-<div class="photo">🖱️</div>
-<h3>Computer Mouse</h3>
-<p>Optical Mouse</p>
-<p class="price">₹300</p>
-<button onclick="addCart('Computer Mouse',300)">Add to Cart</button>
-</div>
-
-<div class="product">
-<div class="photo">💾</div>
-<h3>SSD Storage</h3>
-<p>Fast SSD Drive</p>
-<p class="price">₹1800</p>
-<button onclick="addCart('SSD Storage',1800)">Add to Cart</button>
-</div>
-
-<div class="product">
-<div class="photo">🧠</div>
-<h3>Computer RAM</h3>
-<p>Desktop RAM</p>
-<p class="price">₹1500</p>
-<button onclick="addCart('Computer RAM',1500)">Add to Cart</button>
-</div>
-
-<div class="product">
-<div class="photo">🔌</div>
-<h3>Power Supply</h3>
-<p>Computer PSU</p>
-<p class="price">₹1200</p>
-<button onclick="addCart('Power Supply',1200)">Add to Cart</button>
-</div>
-
-<div class="product">
-<div class="photo">🖥️</div>
-<h3>Computer Monitor</h3>
-<p>LED Monitor</p>
-<p class="price">₹5500</p>
-<button onclick="addCart('Computer Monitor',5500)">Add to Cart</button>
-</div>
-
-</div>
+<div class="products" id="productList"></div>
 
 <div class="card" id="cart">
 <h2>Shopping Cart</h2>
@@ -237,7 +209,7 @@ footer {
 <h2>Customer Checkout</h2>
 
 <input id="name" placeholder="Your Full Name">
-<input id="phone" type="tel" placeholder="Mobile Number">
+<input id="phone" type="tel" maxlength="10" placeholder="Mobile Number">
 <textarea id="address" placeholder="Delivery Address"></textarea>
 
 <h3>📍 Customer Current Location</h3>
@@ -259,7 +231,6 @@ Place Order
 </button>
 
 <p id="message"></p>
-
 </div>
 
 <div class="card" id="contact">
@@ -278,24 +249,152 @@ Place Order
 
 <script>
 
+let products = [];
 let cart = [];
 let customerLocation = null;
 let customerMapLink = "";
 
+// LOAD PRODUCTS FROM D1 DATABASE
+
+async function loadProducts() {
+
+  const list = document.getElementById("productList");
+  const status = document.getElementById("productStatus");
+
+  status.textContent = "Loading products...";
+  list.innerHTML = "";
+
+  try {
+
+    const response = await fetch("/api/products");
+    const result = await response.json();
+
+    if (!response.ok || !result.success) {
+      throw new Error(result.message || "Unable to load products.");
+    }
+
+    products = Array.isArray(result.products)
+      ? result.products
+      : [];
+
+    status.textContent =
+      products.length + " product(s) available.";
+
+    if (products.length === 0) {
+      status.textContent = "No products available right now.";
+      return;
+    }
+
+    products.forEach(product => {
+
+      const card = document.createElement("div");
+      card.className = "product";
+
+      const photo = document.createElement("div");
+      photo.className = "photo";
+
+      if (product.image &&
+          /^https?:\/\//i.test(product.image)) {
+
+        const img = document.createElement("img");
+        img.src = product.image;
+        img.alt = product.name || "Product";
+        img.loading = "lazy";
+
+        img.onerror = function() {
+          photo.textContent = "📦";
+        };
+
+        photo.appendChild(img);
+
+      } else {
+        photo.textContent = "📦";
+      }
+
+      const title = document.createElement("h3");
+      title.textContent = product.name;
+
+      const description = document.createElement("p");
+      description.textContent = product.description || "";
+
+      const price = document.createElement("p");
+      price.className = "price";
+      price.textContent = "₹" + Number(product.price);
+
+      const stock = document.createElement("p");
+
+      if (Number(product.stock) > 0) {
+        stock.className = "stock";
+        stock.textContent = "Stock: " + product.stock;
+      } else {
+        stock.className = "out-stock";
+        stock.textContent = "Out of stock";
+      }
+
+      const button = document.createElement("button");
+
+      button.textContent =
+        Number(product.stock) > 0
+          ? "Add to Cart"
+          : "Out of Stock";
+
+      button.disabled = Number(product.stock) <= 0;
+
+      button.onclick = function() {
+        addCart(product);
+      };
+
+      card.append(
+        photo,
+        title,
+        description,
+        price,
+        stock,
+        button
+      );
+
+      list.appendChild(card);
+
+    });
+
+  } catch (error) {
+
+    status.textContent =
+      "Unable to load products. Please refresh the page.";
+
+    console.error("Product loading error:", error);
+
+  }
+
+}
+
 // ADD TO CART
 
-function addCart(name, price) {
+function addCart(product) {
 
-  const existing = cart.find(p => p.name === name);
+  const existing = cart.find(
+    item => Number(item.id) === Number(product.id)
+  );
 
   if (existing) {
+
+    if (existing.quantity >= Number(product.stock)) {
+      alert("Sorry! Available stock is only " + product.stock);
+      return;
+    }
+
     existing.quantity++;
+
   } else {
+
     cart.push({
-      name: name,
-      price: price,
+      id: product.id,
+      name: product.name,
+      price: Number(product.price),
+      stock: Number(product.stock),
       quantity: 1
     });
+
   }
 
   showCart();
@@ -332,7 +431,7 @@ function showCart() {
     remove.className = "remove";
     remove.textContent = "Remove";
 
-    remove.onclick = () => {
+    remove.onclick = function() {
       cart.splice(index, 1);
       showCart();
     };
@@ -438,6 +537,27 @@ async function placeOrder() {
     return;
   }
 
+  // CHECK CURRENT STOCK BEFORE ORDER
+
+  for (const item of cart) {
+
+    const currentProduct = products.find(
+      p => Number(p.id) === Number(item.id)
+    );
+
+    if (!currentProduct ||
+        Number(currentProduct.stock) < item.quantity) {
+
+      alert(
+        "Stock changed for " + item.name +
+        ". Please refresh products and try again."
+      );
+
+      return;
+    }
+
+  }
+
   const order = {
 
     customer: name,
@@ -445,12 +565,14 @@ async function placeOrder() {
     address: address,
 
     location: customerLocation
-      ? customerLocation.latitude + "," + customerLocation.longitude
+      ? customerLocation.latitude + "," +
+        customerLocation.longitude
       : "",
 
     mapLink: customerMapLink,
 
     products: cart.map(p => ({
+      id: p.id,
       name: p.name,
       price: p.price,
       quantity: p.quantity
@@ -485,7 +607,9 @@ async function placeOrder() {
     const result = await response.json();
 
     if (!response.ok || !result.success) {
-      throw new Error(result.message || "Order submission failed.");
+      throw new Error(
+        result.message || "Order submission failed."
+      );
     }
 
     message.textContent =
@@ -507,6 +631,10 @@ async function placeOrder() {
 
     document.getElementById("mapLink").style.display = "none";
 
+    // REFRESH PRODUCTS AFTER ORDER
+
+    await loadProducts();
+
   } catch (error) {
 
     message.textContent =
@@ -522,7 +650,10 @@ async function placeOrder() {
 
 }
 
+// INITIALIZE STORE
+
 showCart();
+loadProducts();
 
 </script>
 
