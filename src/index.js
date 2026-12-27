@@ -724,8 +724,11 @@ export default {
             if (Number.isSafeInteger(productId) && productId > 0 &&
                 Number.isSafeInteger(quantity) && quantity > 0) {
               restore.push(env.DB.prepare(`
-                UPDATE products SET stock = stock + ? WHERE id = ?
-              `).bind(quantity, productId));
+                UPDATE products SET stock = stock + ?
+              WHERE id = ? AND EXISTS (
+                SELECT 1 FROM orders WHERE id = ? AND stock_restored = 0
+              )
+              `).bind(quantity, productId, id));
             }
           }
           restore.push(env.DB.prepare(`
