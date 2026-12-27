@@ -1,111 +1,102 @@
-
 <!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ANTECH SOLUTION Products</title>
+<title>ANTECH SOLUTION | Product Management</title>
 <style>
-body {
-  font-family: Arial;
-  background: #eef4ff;
-  margin: 0;
-  padding: 15px;
-}
-header {
-  background: #0756b5;
-  color: white;
-  padding: 15px;
-  text-align: center;
-  border-radius: 8px;
-}
-.card {
-  background: white;
-  padding: 18px;
-  margin-top: 18px;
-  border-radius: 10px;
-}
-input, button {
-  width: 100%;
-  box-sizing: border-box;
-  padding: 12px;
-  margin: 8px 0;
-}
-button {
-  background: #0756b5;
-  color: white;
-  border: none;
-  border-radius: 6px;
-}
-.product {
-  border-bottom: 1px solid #ddd;
-  padding: 12px 0;
-}
+*{box-sizing:border-box}body{font-family:Arial,sans-serif;background:#eef4ff;margin:0;color:#183153}
+header{background:#0756b5;color:#fff;padding:18px;text-align:center}
+main{max-width:1050px;margin:auto;padding:16px}
+.card{background:#fff;padding:18px;margin:16px 0;border-radius:10px;box-shadow:0 2px 9px #0001}
+h2,h3{color:#0756b5;margin-top:0}
+input,textarea,button{width:100%;padding:12px;margin:7px 0;border-radius:6px;font:inherit}
+input,textarea{border:1px solid #c5d2e3}button{border:0;background:#0756b5;color:#fff;font-weight:bold;cursor:pointer}
+button:disabled{opacity:.55}.secondary{background:#52657d}.danger{background:#c62828}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px}
+.item{border:1px solid #dce5f1;padding:13px;border-radius:8px;margin:10px 0}
+.actions{display:flex;gap:8px}.actions button{flex:1}
+#message{font-weight:bold;overflow-wrap:anywhere}.muted{color:#66788e;font-size:14px}
+.toplinks{display:flex;gap:8px;flex-wrap:wrap}.toplinks button{width:auto;flex:1}
+.product-image{max-width:100%;max-height:120px;object-fit:contain;display:block;margin:8px auto}
 </style>
 </head>
 <body>
-<header>
-<h2>ANTECH SOLUTION</h2>
-<p>Product Management</p>
-</header>
-
-<div class="card">
-<h3>Add New Product</h3>
-<input id="name" placeholder="Product Name">
-<input id="price" type="number" placeholder="Price">
-<input id="stock" type="number" placeholder="Stock Quantity">
-<button onclick="addProduct()">Add Product</button>
+<header><h2 style="color:white;margin:0">ANTECH SOLUTION</h2><p>Product Management & Inventory</p></header>
+<main>
+<div class="toplinks">
+<button class="secondary" onclick="location.href='dashboard.html'">← Dashboard</button>
+<button class="secondary" onclick="loadProducts()">Refresh Products</button>
+<button class="danger" onclick="logout()">Logout</button>
 </div>
-
 <div class="card">
-<h3>Product List</h3>
-<div id="list">No products added yet.</div>
+<h3 id="formTitle">Add New Product</h3>
+<form id="productForm">
+<input id="name" maxlength="150" placeholder="Product Name *" required>
+<textarea id="description" maxlength="2000" rows="3" placeholder="Product Description"></textarea>
+<div class="grid">
+<input id="price" type="number" min="0" step="1" placeholder="Price (₹) *" required>
+<input id="stock" type="number" min="0" step="1" placeholder="Stock Quantity *" required>
 </div>
-
+<input id="image_url" type="url" maxlength="1000" placeholder="Product Image URL (optional)">
+<div class="actions"><button id="saveButton" type="submit">Save Product</button><button class="secondary" type="button" onclick="resetForm()">Clear</button></div>
+</form>
+<p class="muted">Product information is saved to the Cloudflare D1 database.</p>
+</div>
+<div class="card"><h3>Product List</h3><p id="summary" class="muted">Loading products...</p><div id="list">Loading...</div></div>
+<p id="message" role="status"></p>
+</main>
 <script>
-let products = [];
-
-function addProduct() {
- const name = document.getElementById("name").value.trim();
- const price = document.getElementById("price").value;
- const stock = document.getElementById("stock").value;
-
- if (!name || price === "" || stock === "" ||
-     Number(price) < 0 || Number(stock) < 0) {
-   alert("Please enter valid product details");
-   return;
- }
-
- products.push({name, price, stock});
- showProducts();
-
- document.getElementById("name").value = "";
- document.getElementById("price").value = "";
- document.getElementById("stock").value = "";
+const password=sessionStorage.getItem("antech_admin_password");
+let products=[];let editingId=null;
+const $=id=>document.getElementById(id);
+function authHeaders(json=false){const h={"x-admin-password":password||""};if(json)h["Content-Type"]="application/json";return h}
+function say(t){$("message").textContent=t}
+function logout(){sessionStorage.removeItem("antech_admin_password");location.href="admin.html"}
+function resetForm(){editingId=null;$("productForm").reset();$("formTitle").textContent="Add New Product";$("saveButton").textContent="Save Product"}
+async function loadProducts(){
+ $("list").textContent="Loading products...";
+ try{const r=await fetch("/api/products",{headers:authHeaders()});const d=await r.json();if(!r.ok||!d.success)throw new Error(d.message||"Could not load products");products=Array.isArray(d.products)?d.products:[];renderProducts()}
+ catch(e){$("list").textContent=e.message;say("Product loading failed: "+e.message)}
 }
-
-function showProducts() {
- document.getElementById("list").innerHTML = "";
-
- products.forEach((p, i) => {
-   const item = document.createElement("div");
-   item.className = "product";
-
-   const details = document.createElement("p");
-   details.textContent =
-     p.name + " | ₹" + p.price + " | Stock: " + p.stock;
-
-   const del = document.createElement("button");
-   del.textContent = "Delete";
-   del.onclick = () => {
-     products.splice(i, 1);
-     showProducts();
-   };
-
-   item.append(details, del);
-   document.getElementById("list").append(item);
+function renderProducts(){
+ $("summary").textContent=products.length+" product(s) in database";$("list").replaceChildren();
+ if(!products.length){$("list").textContent="No products found. Add your first product above.";return}
+ products.forEach(p=>{
+  const item=document.createElement("div");item.className="item";
+  const title=document.createElement("h3");title.textContent=p.name||"Unnamed product";
+  const desc=document.createElement("p");desc.textContent=p.description||"No description";
+  const info=document.createElement("p");info.textContent="Price: ₹"+p.price+" | Stock: "+p.stock+" | ID: "+p.id;item.append(title,desc,info);
+  const imgUrl=p.image_url||p.image;if(imgUrl){const img=document.createElement("img");img.className="product-image";img.src=imgUrl;img.alt=p.name||"Product";img.onerror=()=>img.remove();item.append(img)}
+  const actions=document.createElement("div");actions.className="actions";
+  const edit=document.createElement("button");edit.textContent="Edit";edit.onclick=()=>editProduct(p);
+  const del=document.createElement("button");del.textContent="Delete";del.className="danger";del.onclick=()=>deleteProduct(p.id,p.name);
+  actions.append(edit,del);item.append(actions);$("list").append(item);
  });
 }
+function editProduct(p){
+ editingId=p.id;$("name").value=p.name||"";$("description").value=p.description||"";$("price").value=p.price;$("stock").value=p.stock;$("image_url").value=p.image_url||p.image||"";
+ $("formTitle").textContent="Edit Product #"+p.id;$("saveButton").textContent="Update Product";window.scrollTo({top:0,behavior:"smooth"});say("Editing "+p.name);
+}
+$("productForm").addEventListener("submit",async e=>{
+ e.preventDefault();
+ const payload={name:$("name").value.trim(),description:$("description").value.trim(),price:Number($("price").value),stock:Number($("stock").value),image_url:$("image_url").value.trim()};
+ if(!payload.name||!Number.isSafeInteger(payload.price)||payload.price<0||!Number.isSafeInteger(payload.stock)||payload.stock<0){say("Please enter valid product details.");return}
+ const button=$("saveButton");const wasEditing=editingId!==null;button.disabled=true;button.textContent="Saving...";
+ try{
+  const url=wasEditing?"/api/products/"+editingId:"/api/products";
+  const r=await fetch(url,{method:wasEditing?"PATCH":"POST",headers:authHeaders(true),body:JSON.stringify(payload)});
+  const d=await r.json();if(!r.ok||!d.success)throw new Error(d.message||"Save failed");
+  say(d.message||"Product saved successfully.");resetForm();await loadProducts();
+ }catch(err){say("Error: "+err.message)}
+ finally{button.disabled=false;button.textContent=editingId===null?"Save Product":"Update Product"}
+});
+async function deleteProduct(id,name){
+ if(!confirm('Delete "'+name+'"? This cannot be undone.'))return;
+ try{const r=await fetch("/api/products/"+id,{method:"DELETE",headers:authHeaders()});const d=await r.json();if(!r.ok||!d.success)throw new Error(d.message||"Delete failed");say("Product deleted successfully.");if(editingId===id)resetForm();await loadProducts()}
+ catch(e){say("Delete failed: "+e.message)}
+}
+if(!password){say("Admin session not found. Please log in.");setTimeout(()=>location.href="admin.html",1200)}else loadProducts();
 </script>
 </body>
 </html>
