@@ -672,7 +672,7 @@ export default {
       }
     }
 
-    const paymentMatch = path.match(/^\\/api\\/payments\\/(\\d+)$/);
+    const paymentMatch = path.match(/^\/api\/payments\/(\d+)$/);
 
     if (request.method === "PATCH" && paymentMatch) {
       if (!(await isAdmin())) {
