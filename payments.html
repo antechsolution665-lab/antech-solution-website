@@ -1,100 +1,131 @@
-
 <!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ANTECH SOLUTION Payments</title>
+<title>ANTECH SOLUTION Payment Management</title>
 <style>
-body {
-  font-family: Arial;
-  background: #eef4ff;
-  margin: 0;
-  padding: 15px;
-}
-header {
-  background: #0756b5;
-  color: white;
-  padding: 15px;
-  text-align: center;
-  border-radius: 8px;
-}
-.card {
-  background: white;
-  padding: 18px;
-  margin-top: 18px;
-  border-radius: 10px;
-}
-input, select, button {
-  width: 100%;
-  box-sizing: border-box;
-  padding: 12px;
-  margin: 8px 0;
-}
-button {
-  background: #0756b5;
-  color: white;
-  border: none;
-  border-radius: 6px;
-}
+*{box-sizing:border-box}
+body{font-family:Arial,sans-serif;background:#eef4ff;margin:0;padding:15px;color:#222}
+header{background:#0756b5;color:white;padding:18px;text-align:center;border-radius:10px}
+.card{background:white;padding:18px;margin-top:16px;border-radius:10px;box-shadow:0 2px 8px #0001}
+input,select,button{width:100%;padding:12px;margin:8px 0;border-radius:6px;font-size:15px}
+input,select{border:1px solid #ccc}
+button{background:#0756b5;color:white;border:0;cursor:pointer}
+.secondary{background:#555}
+.payment{border:1px solid #ddd;border-radius:8px;padding:14px;margin:12px 0;overflow-wrap:anywhere}
+.payment p{margin:7px 0}
+.stat{font-weight:bold;color:#0756b5}
+.hidden{display:none}
+.note{background:#fff7df;padding:12px;border-radius:7px;line-height:1.5}
 </style>
 </head>
 <body>
-<header>
-<h2>ANTECH SOLUTION</h2>
-<p>Payment Management</p>
-</header>
+<header><h2>ANTECH SOLUTION</h2><p>Payment Management</p></header>
 
-<div class="card">
-<h3>Add Test Payment</h3>
-<input id="order" placeholder="Order ID">
-<input id="amount" type="number" min="0" placeholder="Amount in INR">
-<select id="status">
-<option value="Pending">Pending</option>
-<option value="Paid">Paid</option>
-<option value="Failed">Failed</option>
-</select>
-<button onclick="addPayment()">Add Payment</button>
+<div class="card" id="loginBox">
+<h3>Admin Login</h3>
+<input id="password" type="password" placeholder="Enter Admin Password" autocomplete="current-password">
+<button onclick="login()">Login</button>
+<p id="loginMessage"></p>
 </div>
 
+<div id="dashboard" class="hidden">
 <div class="card">
-<h3>Payment List</h3>
-<div id="list">No payments available.</div>
+<h3>Payment Summary</h3>
+<p>Total Orders: <span class="stat" id="total">0</span></p>
+<p>Paid: <span class="stat" id="paid">0</span></p>
+<p>Pending: <span class="stat" id="pending">0</span></p>
+<p>Paid Amount: ₹<span class="stat" id="paidAmount">0</span></p>
+<button onclick="loadPayments()">Refresh Payments</button>
+<button class="secondary" onclick="logout()">Logout</button>
 </div>
-
+<div class="card">
+<h3>Customer Payments</h3>
+<p class="note">New orders are recorded as Cash on Delivery (COD) with Pending payment. After you actually receive the money, change the status to Paid. Online payment gateway is not connected yet.</p>
+<div id="list">Loading payments...</div>
+</div>
+</div>
 <script>
-let payments = [];
+let adminPassword="";
+let payments=[];
 
-function addPayment() {
- const order = document.getElementById("order").value.trim();
- const amount = document.getElementById("amount").value;
- const status = document.getElementById("status").value;
-
- if (!order || amount === "" || Number(amount) <= 0) {
-   alert("Enter valid payment details");
-   return;
- }
-
- payments.push({order, amount, status});
- showPayments();
-
- document.getElementById("order").value = "";
- document.getElementById("amount").value = "";
+async function api(path,options={}){
+ const response=await fetch(path,{
+  ...options,
+  headers:{"Content-Type":"application/json","x-admin-password":adminPassword,...(options.headers||{})}
+ });
+ const data=await response.json();
+ if(response.status===401){logout();throw new Error("Invalid password. Please login again.");}
+ if(!response.ok||!data.success)throw new Error(data.message||"Request failed");
+ return data;
 }
-
-function showPayments() {
- const list = document.getElementById("list");
- list.innerHTML = "";
-
- payments.forEach(payment => {
-   const item = document.createElement("p");
-   item.textContent =
-     "Order: " + payment.order +
-     " | ₹" + payment.amount +
-     " | Status: " + payment.status;
-   list.append(item);
+async function login(){
+ const value=document.getElementById("password").value;
+ if(!value){document.getElementById("loginMessage").textContent="Enter admin password";return;}
+ adminPassword=value;
+ try{
+  await loadPayments();
+  document.getElementById("loginBox").classList.add("hidden");
+  document.getElementById("dashboard").classList.remove("hidden");
+  document.getElementById("password").value="";
+ }catch(error){
+  adminPassword="";
+  document.getElementById("loginMessage").textContent=error.message;
+ }
+}
+function logout(){
+ adminPassword="";
+ payments=[];
+ document.getElementById("dashboard").classList.add("hidden");
+ document.getElementById("loginBox").classList.remove("hidden");
+ document.getElementById("password").value="";
+}
+async function loadPayments(){
+ try{
+  const data=await api("/api/payments");
+  payments=data.payments||[];
+  showPayments();
+ }catch(error){
+  if(document.getElementById("dashboard").classList.contains("hidden"))throw error;
+  alert(error.message);
+ }
+}
+function showPayments(){
+ document.getElementById("total").textContent=payments.length;
+ document.getElementById("paid").textContent=payments.filter(p=>p.payment_status==="Paid").length;
+ document.getElementById("pending").textContent=payments.filter(p=>p.payment_status==="Pending").length;
+ document.getElementById("paidAmount").textContent=payments.filter(p=>p.payment_status==="Paid").reduce((sum,p)=>sum+Number(p.amount||0),0);
+ const list=document.getElementById("list");
+ list.replaceChildren();
+ if(!payments.length){list.textContent="No orders available.";return;}
+ payments.forEach(payment=>{
+  const box=document.createElement("div");box.className="payment";
+  const add=(label,value)=>{const p=document.createElement("p");p.textContent=label+": "+(value??"-");box.appendChild(p);};
+  add("Order ID",payment.order_id);
+  add("Customer",payment.customer);
+  add("Phone",payment.phone);
+  add("Amount","₹"+payment.amount);
+  add("Order Status",payment.order_status);
+  add("Payment Method",payment.payment_method||"COD");
+  add("Payment Status",payment.payment_status||"Pending");
+  add("Date",payment.created_at);
+  const select=document.createElement("select");
+  ["Pending","Paid","Failed","Refunded"].forEach(value=>{const option=document.createElement("option");option.value=value;option.textContent=value;select.appendChild(option);});
+  select.value=payment.payment_status||"Pending";
+  select.onchange=()=>updatePayment(payment.order_id,select.value);
+  box.appendChild(select);
+  list.appendChild(box);
  });
 }
+async function updatePayment(id,status){
+ try{
+  await api("/api/payments/"+id,{method:"PATCH",body:JSON.stringify({payment_status:status})});
+  alert("Payment status updated.");
+  await loadPayments();
+ }catch(error){alert(error.message);await loadPayments();}
+}
+document.getElementById("password").addEventListener("keydown",event=>{if(event.key==="Enter")login();});
 </script>
 </body>
 </html>
