@@ -26,7 +26,7 @@ async function makeHash(value, salt) {
     {
       name: "PBKDF2",
       salt: encoder.encode(salt),
-      iterations: 150000,
+      iterations: 100000,
       hash: "SHA-256"
     },
     key,
