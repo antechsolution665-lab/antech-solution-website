@@ -648,6 +648,63 @@ export default {
     }
 
     // =========================
+    // PAYMENT MANAGEMENT
+    // =========================
+
+    if (request.method === "GET" && path === "/api/payments") {
+      if (!(await isAdmin())) {
+        return json({ success: false, message: "Unauthorized" }, 401);
+      }
+
+      try {
+        const result = await env.DB.prepare(`
+          SELECT id AS order_id, customer_name AS customer, phone,
+                 total_amount AS amount, status AS order_status,
+                 payment_method, payment_status, created_at
+          FROM orders
+          ORDER BY id DESC
+        `).all();
+
+        return json({ success: true, payments: result.results });
+      } catch (error) {
+        console.error("Get payments error:", error);
+        return json({ success: false, message: "Could not load payments. Check payment database columns." }, 500);
+      }
+    }
+
+    const paymentMatch = path.match(/^\\/api\\/payments\\/(\\d+)$/);
+
+    if (request.method === "PATCH" && paymentMatch) {
+      if (!(await isAdmin())) {
+        return json({ success: false, message: "Unauthorized" }, 401);
+      }
+
+      try {
+        const id = Number(paymentMatch[1]);
+        const data = await request.json();
+        const allowed = ["Pending", "Paid", "Failed", "Refunded"];
+
+        if (!allowed.includes(data.payment_status)) {
+          return json({ success: false, message: "Invalid payment status" }, 400);
+        }
+
+        const result = await env.DB.prepare(`
+          UPDATE orders SET payment_status = ?
+          WHERE id = ?
+        `).bind(data.payment_status, id).run();
+
+        if (result.meta.changes !== 1) {
+          return json({ success: false, message: "Order not found" }, 404);
+        }
+
+        return json({ success: true, message: "Payment status updated" });
+      } catch (error) {
+        console.error("Update payment error:", error);
+        return json({ success: false, message: "Could not update payment status" }, 500);
+      }
+    }
+
+    // =========================
     // ORDER MANAGEMENT
     // =========================
 
@@ -669,7 +726,9 @@ export default {
             created_at,
             products,
             location,
-            map_link
+            map_link,
+            payment_method,
+            payment_status
           FROM orders
           ORDER BY id DESC
         `).all();
@@ -917,9 +976,10 @@ export default {
             INSERT INTO orders
             (
               customer_name, phone, address, total_amount, products,
-              status, location, map_link, stock_restored, created_at
+              status, location, map_link, stock_restored, payment_method,
+              payment_status, created_at
             )
-            VALUES (?, ?, ?, ?, ?, 'Pending', ?, ?, 0, CURRENT_TIMESTAMP)
+            VALUES (?, ?, ?, ?, ?, 'Pending', ?, ?, 0, 'COD', 'Pending', CURRENT_TIMESTAMP)
           `).bind(
             String(customer).slice(0, 150),
             String(phone),
