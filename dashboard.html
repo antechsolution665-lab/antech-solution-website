@@ -67,12 +67,16 @@ Manage Orders
 </div>
 <div class="card">
 <h3>Stock Management</h3>
-<p>Inventory management setup pending.</p>
+<p>View product quantities, low-stock alerts and update inventory.</p>
   <button onclick="location.href='stock.html'">
 Manage Stock
 </button>
 </div>
-<button onclick="location.href='admin.html'">Back to Login</button>
+<button onclick="location.href='admin.html'">Logout</button>
 </div>
+<script>
+if(!sessionStorage.getItem("antech_admin_password")){location.href="admin.html";}
+function logout(){sessionStorage.removeItem("antech_admin_password");location.href="admin.html";}
+</script>
 </body>
 </html>
