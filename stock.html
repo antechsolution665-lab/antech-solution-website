@@ -1,97 +1,114 @@
-
 <!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ANTECH SOLUTION Stock</title>
+<title>ANTECH SOLUTION | Stock Management</title>
 <style>
-body {
-  font-family: Arial;
-  background: #eef4ff;
-  margin: 0;
-  padding: 15px;
-}
-header {
-  background: #0756b5;
-  color: white;
-  text-align: center;
-  padding: 15px;
-  border-radius: 8px;
-}
-.card {
-  background: white;
-  padding: 18px;
-  margin-top: 18px;
-  border-radius: 10px;
-}
-input, button {
-  width: 100%;
-  padding: 12px;
-  margin: 8px 0;
-  box-sizing: border-box;
-}
-button {
-  background: #0756b5;
-  color: white;
-  border: none;
-  border-radius: 6px;
-}
+*{box-sizing:border-box}
+body{font-family:Arial,sans-serif;background:#eef4ff;margin:0;padding:15px;color:#183153}
+header{background:#0756b5;color:#fff;padding:18px;text-align:center;border-radius:10px}
+main{max-width:1000px;margin:auto}
+.card{background:#fff;padding:18px;margin-top:16px;border-radius:10px;box-shadow:0 2px 9px #0001}
+button,input{font:inherit;padding:11px;border-radius:6px}
+button{border:0;background:#0756b5;color:#fff;cursor:pointer}
+button:disabled{opacity:.55}
+.secondary{background:#52657d}
+.toplinks{display:flex;gap:8px;flex-wrap:wrap}
+.toplinks button{flex:1}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px}
+.stat{background:#f4f7fc;border-radius:8px;padding:14px}
+.stat strong{display:block;font-size:24px;color:#0756b5;margin-top:6px}
+.item{border:1px solid #dce5f1;border-radius:8px;padding:14px;margin:10px 0}
+.item h3{margin:0 0 8px;color:#0756b5}
+.stockrow{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.stockrow input{width:120px;border:1px solid #c5d2e3}
+.stockrow button{flex:1;min-width:130px}
+.low{color:#a15c00;font-weight:bold}.out{color:#c62828;font-weight:bold}.ok{color:#247a3d;font-weight:bold}
+#message{font-weight:bold;overflow-wrap:anywhere}
+.hidden{display:none}
+@media(max-width:420px){body{padding:9px}.card{padding:13px}.stockrow input,.stockrow button{width:100%}}
 </style>
 </head>
 <body>
-<header>
-<h2>ANTECH SOLUTION</h2>
-<p>Stock Management</p>
-</header>
-
-<div class="card">
-<h3>Update Stock</h3>
-<input id="product" placeholder="Product Name">
-<input id="quantity" type="number" min="0" placeholder="Stock Quantity">
-<button onclick="updateStock()">Update Stock</button>
+<header><h2 style="margin:0">ANTECH SOLUTION</h2><p>Stock & Inventory Management</p></header>
+<main>
+<div class="card toplinks">
+<button class="secondary" onclick="location.href='dashboard.html'">← Dashboard</button>
+<button class="secondary" onclick="loadProducts()">Refresh Stock</button>
+<button class="secondary" onclick="logout()">Logout</button>
 </div>
-
 <div class="card">
-<h3>Stock List</h3>
-<div id="list">No stock added yet.</div>
+<h3>Inventory Summary</h3>
+<div class="stats">
+<div class="stat">Total Products<strong id="total">0</strong></div>
+<div class="stat">Low Stock (1–5)<strong id="low">0</strong></div>
+<div class="stat">Out of Stock<strong id="out">0</strong></div>
+<div class="stat">Total Units<strong id="units">0</strong></div>
 </div>
-
+</div>
+<div class="card">
+<h3>Product Stock</h3>
+<p>Update a product's available quantity below. Changes are saved directly to the store database.</p>
+<div id="list">Loading stock...</div>
+</div>
+<p id="message" role="status"></p>
+</main>
 <script>
-let stocks = [];
-
-function updateStock() {
- const name = document.getElementById("product").value.trim();
- const qty = document.getElementById("quantity").value;
-
- if (!name || qty === "" || Number(qty) < 0) {
-   alert("Enter valid product and stock quantity");
-   return;
- }
-
- const existing = stocks.find(p => p.name === name);
-
- if (existing) {
-   existing.qty = Number(qty);
- } else {
-   stocks.push({name, qty: Number(qty)});
- }
-
- showStock();
- document.getElementById("product").value = "";
- document.getElementById("quantity").value = "";
+const password=sessionStorage.getItem("antech_admin_password");
+const $=id=>document.getElementById(id);
+let products=[];
+function authHeaders(json=false){const h={"x-admin-password":password||""};if(json)h["Content-Type"]="application/json";return h}
+function logout(){sessionStorage.removeItem("antech_admin_password");location.href="admin.html"}
+function say(message){$("message").textContent=message}
+async function loadProducts(){
+ $("list").textContent="Loading stock...";
+ try{
+  const response=await fetch("/api/products",{headers:authHeaders()});
+  const data=await response.json();
+  if(response.status===401){logout();return}
+  if(!response.ok||!data.success)throw new Error(data.message||"Could not load stock");
+  products=Array.isArray(data.products)?data.products:[];
+  render();
+ }catch(error){$("list").textContent=error.message;say("Stock loading failed: "+error.message)}
 }
-
-function showStock() {
- const list = document.getElementById("list");
- list.innerHTML = "";
-
- stocks.forEach(p => {
-   const item = document.createElement("p");
-   item.textContent = p.name + " — Stock: " + p.qty;
-   list.append(item);
+function render(){
+ $("total").textContent=products.length;
+ $("low").textContent=products.filter(p=>Number(p.stock)>0&&Number(p.stock)<=5).length;
+ $("out").textContent=products.filter(p=>Number(p.stock)<=0).length;
+ $("units").textContent=products.reduce((sum,p)=>sum+Math.max(0,Number(p.stock)||0),0);
+ const list=$("list");list.replaceChildren();
+ if(!products.length){list.textContent="No products found. Add products from Product Management.";return}
+ products.forEach(product=>{
+  const box=document.createElement("div");box.className="item";
+  const name=document.createElement("h3");name.textContent=product.name||"Unnamed product";
+  const details=document.createElement("p");details.textContent="Product ID: "+product.id+" | Price: ₹"+product.price;
+  const status=document.createElement("p");const qty=Number(product.stock)||0;
+  status.textContent="Current stock: "+qty;
+  status.className=qty===0?"out":qty<=5?"low":"ok";
+  const row=document.createElement("div");row.className="stockrow";
+  const input=document.createElement("input");input.type="number";input.min="0";input.step="1";input.value=String(qty);input.setAttribute("aria-label","New stock quantity for "+product.name);
+  const save=document.createElement("button");save.textContent="Save Stock";
+  save.onclick=()=>saveStock(product.id,input,save);
+  row.append(input,save);box.append(name,details,status,row);list.append(box);
  });
 }
+async function saveStock(id,input,button){
+ const value=Number(input.value);
+ if(input.value===""||!Number.isSafeInteger(value)||value<0){say("Enter a valid stock quantity (0 or more).");return}
+ button.disabled=true;button.textContent="Saving...";
+ try{
+  const response=await fetch("/api/products/"+id,{method:"PATCH",headers:authHeaders(true),body:JSON.stringify({stock:value})});
+  const data=await response.json();
+  if(response.status===401){logout();return}
+  if(!response.ok||!data.success)throw new Error(data.message||"Stock update failed");
+  say("Stock updated successfully.");
+  await loadProducts();
+ }catch(error){say("Error: "+error.message)}
+ finally{button.disabled=false;button.textContent="Save Stock"}
+}
+if(!password){say("Admin session not found. Please log in.");setTimeout(()=>location.href="admin.html",800)}
+else loadProducts();
 </script>
 </body>
 </html>
