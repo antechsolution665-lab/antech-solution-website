@@ -36,6 +36,7 @@ button{background:#0756b5;color:white;border:0;cursor:pointer}
 <p>Total Orders: <span class="stat" id="total">0</span></p>
 <p>Paid: <span class="stat" id="paid">0</span></p>
 <p>Pending: <span class="stat" id="pending">0</span></p>
+<p>Cancelled Orders: <span class="stat" id="cancelled">0</span></p>
 <p>Paid Amount: ₹<span class="stat" id="paidAmount">0</span></p>
 <button onclick="loadPayments()">Refresh Payments</button>
 <button class="secondary" onclick="logout()">Logout</button>
@@ -94,7 +95,8 @@ async function loadPayments(){
 function showPayments(){
  document.getElementById("total").textContent=payments.length;
  document.getElementById("paid").textContent=payments.filter(p=>p.payment_status==="Paid").length;
- document.getElementById("pending").textContent=payments.filter(p=>p.payment_status==="Pending").length;
+ document.getElementById("pending").textContent=payments.filter(p=>p.payment_status==="Pending"&&p.order_status!=="Cancelled").length;
+ document.getElementById("cancelled").textContent=payments.filter(p=>p.order_status==="Cancelled").length;
  document.getElementById("paidAmount").textContent=payments.filter(p=>p.payment_status==="Paid").reduce((sum,p)=>sum+Number(p.amount||0),0);
  const list=document.getElementById("list");
  list.replaceChildren();
@@ -110,11 +112,18 @@ function showPayments(){
   add("Payment Method",payment.payment_method||"COD");
   add("Payment Status",payment.payment_status||"Pending");
   add("Date",payment.created_at);
-  const select=document.createElement("select");
-  ["Pending","Paid","Failed","Refunded"].forEach(value=>{const option=document.createElement("option");option.value=value;option.textContent=value;select.appendChild(option);});
-  select.value=payment.payment_status||"Pending";
-  select.onchange=()=>updatePayment(payment.order_id,select.value);
-  box.appendChild(select);
+  if(payment.order_status==="Cancelled"){
+   const note=document.createElement("p");
+   note.className="note";
+   note.textContent="This order is cancelled. No further payment is expected; its payment status is shown for record only.";
+   box.appendChild(note);
+  }else{
+   const select=document.createElement("select");
+   ["Pending","Paid","Failed","Refunded"].forEach(value=>{const option=document.createElement("option");option.value=value;option.textContent=value;select.appendChild(option);});
+   select.value=payment.payment_status||"Pending";
+   select.onchange=()=>updatePayment(payment.order_id,select.value);
+   box.appendChild(select);
+  }
   list.appendChild(box);
  });
 }
