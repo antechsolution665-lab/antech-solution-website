@@ -152,12 +152,15 @@ export default {
           }, 429);
         }
 
-        otpStage = "generating OTP";
+        otpStage = "creating random OTP";
         const random = new Uint32Array(1);
         crypto.getRandomValues(random);
         const otp = String(random[0] % 1000000).padStart(6, "0");
 
+        otpStage = "creating OTP salt";
         const salt = randomSalt();
+
+        otpStage = "hashing OTP";
         const otpHash = await makeHash(otp, salt);
 
         otpStage = "saving OTP in database";
@@ -231,7 +234,7 @@ export default {
 
         return json({
           success: false,
-          message: "Could not process OTP request. Stage: " + otpStage
+          message: "Could not process OTP request. Stage: " + otpStage + ". Error: " + String(error && error.name || "Error") + " - " + String(error && error.message || error)
         }, 500);
       }
     }
