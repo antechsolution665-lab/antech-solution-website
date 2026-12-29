@@ -214,7 +214,8 @@ function showOrders() {
     orders.filter(o => o.status === "Delivered").length;
 
   document.getElementById("totalSales").textContent =
-    orders.reduce((sum, o) => sum + Number(o.amount || 0), 0);
+    orders.filter(o => o.status !== "Cancelled")
+      .reduce((sum, o) => sum + Number(o.amount || 0), 0);
 
   const list = document.getElementById("list");
   list.replaceChildren();
