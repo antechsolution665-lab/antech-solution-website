@@ -115,7 +115,9 @@ export default {
       request.method === "POST" &&
       path === "/api/admin/forgot-password"
     ) {
+      let otpStage = "starting";
       try {
+        otpStage = "checking email service";
         if (!env.RESEND_API_KEY) {
           return json({
             success: false,
@@ -123,6 +125,7 @@ export default {
           }, 500);
         }
 
+        otpStage = "reading request";
         const data = await request.json();
         const email = String(data.email || "").trim().toLowerCase();
 
@@ -133,6 +136,7 @@ export default {
           });
         }
 
+        otpStage = "checking OTP rate limit";
         const now = Math.floor(Date.now() / 1000);
 
         const previous = await env.DB.prepare(`
@@ -148,6 +152,7 @@ export default {
           }, 429);
         }
 
+        otpStage = "generating OTP";
         const random = new Uint32Array(1);
         crypto.getRandomValues(random);
         const otp = String(random[0] % 1000000).padStart(6, "0");
@@ -155,6 +160,7 @@ export default {
         const salt = randomSalt();
         const otpHash = await makeHash(otp, salt);
 
+        otpStage = "saving OTP in database";
         await env.DB.prepare(`
           INSERT INTO admin_password_otp
           (id, otp_hash, otp_salt, expires_at, attempts, last_sent_at)
@@ -172,6 +178,7 @@ export default {
           now
         ).run();
 
+        otpStage = "sending email through Resend";
         const emailResponse = await fetch(
           "https://api.resend.com/emails",
           {
@@ -220,11 +227,11 @@ export default {
         });
 
       } catch (error) {
-        console.error("Forgot password error:", error);
+        console.error("Forgot password error at stage:", otpStage, error);
 
         return json({
           success: false,
-          message: "Could not process OTP request."
+          message: "Could not process OTP request. Stage: " + otpStage
         }, 500);
       }
     }
