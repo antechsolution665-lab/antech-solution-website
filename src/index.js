@@ -705,6 +705,57 @@ export default {
     }
 
     // =========================
+    // PUBLIC CUSTOMER ORDER TRACKING
+    // =========================
+
+    if (request.method === "GET" && path === "/api/track-order") {
+      try {
+        const orderId = Number(url.searchParams.get("orderId"));
+        const phone = String(url.searchParams.get("phone") || "").trim();
+
+        if (!Number.isSafeInteger(orderId) || orderId < 1 ||
+            !/^[0-9]{10}$/.test(phone)) {
+          return json({ success: false, message: "Enter a valid Order ID and 10-digit mobile number." }, 400);
+        }
+
+        const order = await env.DB.prepare(`
+          SELECT id, phone, total_amount AS amount, status, created_at, products
+          FROM orders
+          WHERE id = ? AND phone = ?
+        `).bind(orderId, phone).first();
+
+        if (!order) {
+          return json({ success: false, message: "Order not found. Check the Order ID and mobile number." }, 404);
+        }
+
+        let items = [];
+        try {
+          items = JSON.parse(order.products || "[]");
+          if (!Array.isArray(items)) items = [];
+        } catch {
+          items = [];
+        }
+
+        return json({
+          success: true,
+          order: {
+            id: order.id,
+            amount: order.amount,
+            status: order.status,
+            created_at: order.created_at,
+            products: items.map(item => ({
+              name: String(item.name || "Product"),
+              quantity: Number(item.quantity) || 0
+            }))
+          }
+        });
+      } catch (error) {
+        console.error("Track order error:", error);
+        return json({ success: false, message: "Could not track order right now. Please try again." }, 500);
+      }
+    }
+
+    // =========================
     // ORDER MANAGEMENT
     // =========================
 
